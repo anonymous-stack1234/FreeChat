@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#000000">
+<title>FreeChat</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#000;color:#fff;font-family:Arial,sans-serif}
+header{padding:20px;border-bottom:1px solid #252525;display:flex;justify-content:space-between;align-items:center}
+.logo{font-size:25px;font-weight:bold}
+.logo span{color:#888}
+main{max-width:520px;margin:auto;padding:22px}
+h1{font-size:29px}
+p{color:#999}
+input{width:100%;padding:15px;margin:9px 0;background:#171717;border:1px solid #333;border-radius:10px;color:#fff;font-size:16px}
+button{padding:13px;border:0;border-radius:9px;background:#fff;color:#000;font-weight:bold;cursor:pointer}
+button:disabled{opacity:.5}
+.primary{width:100%;margin-top:12px}
+.secondary{background:#222;color:#fff}
+.link{background:none;color:#fff;text-decoration:underline;padding:6px}
+.card{background:#101010;border:1px solid #292929;border-radius:14px;padding:18px;margin:15px 0}
+.hidden{display:none!important}
+.row{padding:15px;border-bottom:1px solid #292929;cursor:pointer;display:block}
+.row:active{background:#222}
+.row input{width:auto;margin:0 10px 0 0}
+#messages{height:48vh;overflow-y:auto;padding:10px;background:#090909;border-radius:12px}
+.bubble{padding:11px 14px;margin:9px 0;border-radius:13px;background:#222;width:fit-content;max-width:85%;overflow-wrap:anywhere}
+.bubble small{display:block;opacity:.6;margin-bottom:4px}
+.mine{background:#eee;color:#000;margin-left:auto}
+audio{width:230px;max-width:100%}
+#chatBar{display:flex;gap:8px;margin-top:10px;align-items:center}
+#chatBar input{flex:1;min-width:0;margin:0}
+#status{color:#aaa;font-size:14px;white-space:pre-wrap;margin-top:12px}
+</style>
+</head>
+<body>
+<header>
+ <div class="logo">Free<span>Chat.</span></div>
+ <button id="logout" class="secondary hidden">Log out</button>
+</header>
+
+<main>
+<section id="auth">
+ <h1 id="heading">Welcome to FreeChat.</h1>
+ <p>Freedom to connect. Freedom to communicate.</p>
+ <div class="card">
+  <form id="authForm">
+   <input id="username" placeholder="Username" maxlength="20" class="hidden">
+   <input id="email" type="email" placeholder="Email address" required>
+   <input id="password" type="password" placeholder="Password (at least 6 characters)" minlength="6" required>
+   <button class="primary" id="submitAuth">Log in</button>
+  </form>
+  <button class="link" id="switchMode">New? Create account</button>
+  <button class="link" id="reset">Forgot password?</button>
+ </div>
+</section>
+
+<section id="app" class="hidden">
+ <section id="directory">
+  <h1 id="greeting">Hello!</h1>
+  <h3>Groups</h3>
+  <button class="secondary" id="newGroup">+ New group</button>
+  <form id="groupForm" class="card hidden">
+   <input id="groupName" placeholder="Group name" maxlength="40" required>
+   <p>Choose members:</p>
+   <div id="picker"></div>
+   <button class="primary">Create group</button>
+  </form>
+  <div id="groups"></div>
+  <h3>Find people</h3>
+  <input id="search" placeholder="Search usernames...">
+  <div id="users"></div>
+ </section>
+
+ <section id="chat" class="hidden">
+  <button class="secondary" id="back">← Back</button>
+  <h2 id="chatTitle"></h2>
+  <div id="messages"></div>
+  <form id="chatBar">
+   <input id="messageInput" placeholder="Message..." maxlength="2000">
+   <button type="button" id="mic" aria-label="Record voice note">🎤</button>
+   <button type="button" id="cancel" class="secondary hidden">✕</button>
+   <button id="send">Send</button>
+  </form>
+ </section>
+</section>
+
+<div id="status" role="status"></div>
+</main>
+
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+import {getAuth,createUserWithEmailAndPassword,signInWithEmailAndPassword,updateProfile,
+ onAuthStateChanged,signOut,deleteUser,sendPasswordResetEmail}
+from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+import {getDatabase,ref,set,get,push,update,onValue,onChildAdded,query,limitToLast}
+from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
+
+const app=initializeApp({
+ apiKey:"AIzaSyCvMEo3ZFhSH70Bk5x8BqmoUBihv50UOkI",
+ authDomain:"freechat-75f75.firebaseapp.com",
+ databaseURL:"https://freechat-75f75-default-rtdb.firebaseio.com/",
+ projectId:"freechat-75f75",
+ storageBucket:"freechat-75f75.firebasestorage.app",
+ messagingSenderId:"521699968726",
+ appId:"1:521699968726:web:dee5e68772592d5dc4eb77"
+});
+const auth=getAuth(app);
+const db=getDatabase(app);
+const $=id=>document.getElementById(id);
+
+let me=null, signupMode=false, signingUp=false;
+let people={};
+let messagesPath=null, stopMessages=null;
+let recorder=null, recordTimer=null, recordJob=0, recording=false;
+
+const status=text=>$("status").textContent=text;
+const show=(id,visible)=>$(id).classList.toggle("hidden",!visible);
+
+// ---------- AUTH ----------
+$("switchMode").onclick=()=>{
+ signupMode=!signupMode;
+ show("username",signupMode);
+ show("reset",!signupMode);
+ $("username").required=signupMode;
+ $("heading").textContent=signupMode?"Create your account":"Welcome to FreeChat.";
+ $("submitAuth").textContent=signupMode?"Create account":"Log in";
+ $("switchMode").textContent=signupMode?"Already registered? Log in":"New? Create account";
+ status("");
+};
+
+$("reset").onclick=async()=>{
+ const email=$("email").value.trim();
+ if(!email)return status("Type your email first.");
+ try{
+  await sendPasswordResetEmail(auth,email);
+  status("If that email is registered, a reset link has been sent.");
+ }catch(error){status(error.message);}
+};
+
+async function saveProfile(user,username){
+ const lower=username.toLowerCase();
+ const nameRef=ref(db,"usernames/"+lower);
+ const owner=await get(nameRef);
+ if(owner.exists()&&owner.val()!==user.uid)throw new Error("That username is taken.");
+ if(!owner.exists())await set(nameRef,user.uid);
+ await set(ref(db,"users/"+user.uid),{username,usernameLower:lower});
+}
+
+$("authForm").onsubmit=async e=>{
+ e.preventDefault();
+ const email=$("email").value.trim();
+ const password=$("password").value;
+ const username=$("username").value.trim();
+ if(signupMode&&!/^[a-zA-Z0-9_]{3,20}$/.test(username))
+  return status("Username must be 3–20 letters, numbers or underscores.");
+ $("submitAuth").disabled=true;
+ status("Please wait...");
+ try{
+  if(signupMode){
+   signingUp=true;
+   const {user}=await createUserWithEmailAndPassword(auth,email,password);
+   try{
+    await saveProfile(user,username);
+    await updateProfile(user,{displayName:username});
+   }catch(error){
+    await deleteUser(user);
+    throw error;
+   }
+   signingUp=false;
+   await enter(user);
+  }else{
+   await signInWithEmailAndPassword(auth,email,password);
+  }
+  status("");
+ }catch(error){
+  signingUp=false;
+  status(error.message);
+ }
+ $("submitAuth").disabled=false;
+};
+
+$("logout").onclick=()=>signOut(auth);
+
+onAuthStateChanged(auth,user=>{
+ // Reloading wipes every open chat and listener when the account changes
+ if(me&&(!user||user.uid!==me.uid))return location.reload();
+ if(user&&!signingUp)enter(user);
+});
+
+async function enter(user){
+ if(me)return;
+ me=user;
+ show("auth",false);show("app",true);show("logout",true);
+ try{
+  const profile=await get(ref(db,"users/"+user.uid));
+  if(!profile.exists()){
+   await saveProfile(user,"user_"+user.uid.slice(0,8));
+  }else{
+   // Reserve usernames of older accounts
+   const lower=profile.val().usernameLower;
+   set(ref(db,"usernames/"+lower),user.uid).catch(()=>{});
+  }
+  onValue(ref(db,"users"),snapshot=>{
+   people=snapshot.val()||{};
+   $("greeting").textContent="Hello, "+nameOf(me.uid)+"!";
+   renderPeople();
+   renderPicker();
+  },error=>status(error.message));
+  onValue(ref(db,"userGroups/"+user.uid),renderGroups,error=>status(error.message));
+ }catch(error){status("Database error: "+error.message);}
+}
+
+// ---------- LISTS ----------
+const nameOf=uid=>people[uid]?.username||"User";
+const others=()=>Object.keys(people).filter(uid=>uid!==me.uid);
+
+function row(text,onClick){
+ const item=document.createElement("div");
+ item.className="row";
+ item.textContent=text;
+ item.onclick=onClick;
+ return item;
+}
+
+function renderPeople(){
+ const term=$("search").value.trim().toLowerCase();
+ $("users").replaceChildren(...others()
+  .filter(uid=>(people[uid].usernameLower||"").includes(term))
+  .map(uid=>row(nameOf(uid),()=>{
+   const id=[me.uid,uid].sort().join("_");
+   openChat("chats/"+id+"/messages",nameOf(uid));
+  })));
+}
+$("search").oninput=renderPeople;
+
+function renderPicker(){
+ const checked=new Set([...$("picker").querySelectorAll(":checked")].map(x=>x.value));
+ $("picker").replaceChildren(...others().map(uid=>{
+  const label=document.createElement("label");
+  label.className="row";
+  const box=document.createElement("input");
+  box.type="checkbox";box.value=uid;box.checked=checked.has(uid);
+  label.append(box,nameOf(uid));
+  return label;
+ }));
+}
+
+let groupRender=0;
+async function renderGroups(snapshot){
+ const turn=++groupRender;
+ const ids=Object.keys(snapshot.val()||{});
+ try{
+  const found=await Promise.all(ids.map(id=>get(ref(db,"groups/"+id))));
+  if(turn!==groupRender)return;
+  $("groups").replaceChildren(...found.filter(g=>g.exists()).map(g=>{
+   const group=g.val();
+   const count=Object.keys(group.members).length;
+   return row("👥 "+group.name+" ("+count+")",
+    ()=>openChat("groupMessages/"+g.key,group.name));
+  }));
+ }catch(error){status(error.message);}
+}
+
+$("newGroup").onclick=()=>$("groupForm").classList.toggle("hidden");
+
+$("groupForm").onsubmit=async e=>{
+ e.preventDefault();
+ const name=$("groupName").value.trim();
+ const chosen=[...$("picker").querySelectorAll(":checked")].map(x=>x.value);
+ if(!name||!chosen.length)return status("Enter a name and choose at least one member.");
+ const id=push(ref(db,"groups")).key;
+ const members={};
+ [me.uid,...chosen].forEach(uid=>members[uid]=true);
+ try{
+  await set(ref(db,"groups/"+id),{name,owner:me.uid,members});
+  const links={};
+  Object.keys(members).forEach(uid=>links["userGroups/"+uid+"/"+id]=true);
+  await update(ref(db),links);
+  $("groupForm").reset();
+  show("groupForm",false);
+  status("Group created.");
+ }catch(error){status("Group not created: "+error.message);}
+};
+
+// ---------- CHAT ----------
+function closeChat(){
+ cancelRecording();
+ if(stopMessages)stopMessages();
+ stopMessages=null;messagesPath=null;
+ $("messages").replaceChildren();
+ $("messageInput").value="";
+ show("chat",false);show("directory",true);
+}
+$("back").onclick=()=>{closeChat();status("");};
+
+function openChat(path,title){
+ closeChat();
+ messagesPath=path;
+ $("chatTitle").textContent=title;
+ show("directory",false);show("chat",true);
+ status("");
+ // Adds one message at a time, so a playing voice note is not interrupted
+ stopMessages=onChildAdded(query(ref(db,path),limitToLast(50)),snapshot=>{
+  const data=snapshot.val();
+  const mine=data.senderUid===me.uid;
+  const bubble=document.createElement("div");
+  bubble.className="bubble"+(mine?" mine":"");
+  const sender=document.createElement("small");
+  sender.textContent=(mine?"You":nameOf(data.senderUid))+" · "+
+   new Date(data.createdAt).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});
+  bubble.append(sender);
+  if(data.audio){
+   const player=document.createElement("audio");
+   player.controls=true;player.src=data.audio;
+   bubble.append(player);
+  }else{
+   bubble.append(data.text||"");
+  }
+  $("messages").append(bubble);
+  $("messages").scrollTop=$("messages").scrollHeight;
+ },error=>status(error.message));
+}
+
+const sendMessage=(path,content)=>
+ set(push(ref(db,path)),{senderUid:me.uid,createdAt:Date.now(),...content});
+
+$("chatBar").onsubmit=async e=>{
+ e.preventDefault();
+ if(recording)return stopRecording();
+ const text=$("messageInput").value.trim();
+ if(!text||!messagesPath)return;
+ $("messageInput").value="";
+ try{await sendMessage(messagesPath,{text});}
+ catch(error){$("messageInput").value=text;status("Not sent: "+error.message);}
+};
+
+// ---------- VOICE NOTES ----------
+function recordingUI(on){
+ recording=on;
+ show("cancel",on);show("mic",!on);
+ $("messageInput").disabled=on;
+ $("send").textContent=on?"Send 🎤":"Send";
+}
+
+$("mic").onclick=async()=>{
+ if(!navigator.mediaDevices||!window.MediaRecorder)
+  return status("Voice notes need a modern browser and an https:// address.");
+ const job=++recordJob, path=messagesPath;
+ $("mic").disabled=true;
+ let stream;
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({audio:true});
+  if(job!==recordJob){stream.getTracks().forEach(t=>t.stop());return;}
+  const type=["audio/mp4;codecs=mp4a.40.2","audio/webm;codecs=opus","audio/mp4"]
+   .find(t=>MediaRecorder.isTypeSupported(t));
+  const rec=new MediaRecorder(stream,{...(type&&{mimeType:type}),audioBitsPerSecond:32000});
+  const chunks=[];
+  rec.ondataavailable=e=>chunks.push(e.data);
+  rec.onstop=()=>{
+   stream.getTracks().forEach(t=>t.stop());
+   if(job!==recordJob)return; // cancelled
+   const reader=new FileReader();
+   reader.onload=async()=>{
+    if(reader.result.length>1500000)return status("Voice note is too large.");
+    status("Sending voice note...");
+    try{await sendMessage(path,{audio:reader.result});status("");}
+    catch(error){status("Not sent: "+error.message);}
+   };
+   reader.readAsDataURL(new Blob(chunks,{type:rec.mimeType.split(";")[0]}));
+  };
+  rec.start();
+  recorder=rec;
+  recordingUI(true);
+  status("Recording... (60 seconds max)");
+  recordTimer=setTimeout(stopRecording,60000);
+ }catch(error){
+  stream?.getTracks().forEach(t=>t.stop());
+  status("Microphone unavailable: "+error.message);
+ }finally{
+  $("mic").disabled=false;
+ }
+};
+
+function stopRecording(){
+ clearTimeout(recordTimer);
+ if(recorder&&recorder.state!=="inactive")recorder.stop();
+ recorder=null;
+ recordingUI(false);
+}
+
+function cancelRecording(){
+ recordJob++;
+ stopRecording();
+}
+$("cancel").onclick=()=>{cancelRecording();status("Recording cancelled.");};
+</script>
+</body>
+</html>
