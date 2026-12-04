@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
-<head>
+<head>:<link rel="manifest" href="/FreeChat/manifest.json">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#000000">
@@ -396,6 +396,14 @@ function cancelRecording(){
  stopRecording();
 }
 $("cancel").onclick=()=>{cancelRecording();status("Recording cancelled.");};
+</script><script>
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/FreeChat/service-worker.js")
+      .then(() => console.log("FreeChat is ready"))
+      .catch(error => console.error(error));
+  });
+}
 </script>
 </body>
 </html>
